@@ -4,3 +4,7 @@
 out/
 ccache/
 *.zip
+
+# 旧版 overlay 备份（不提交）
+overlay.old-s513/
+

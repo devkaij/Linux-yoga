@@ -13,9 +13,6 @@
 namespace KWin
 {
 
-/* Native stylus tool descriptor. Ported from SuperTurtleDev/anland legacy 5.23
- * anland_input.cpp: KWin keys tablet seats by tool object identity, so one
- * TabletTool per wire tool_id, with the identity fields it exposes to clients. */
 class AnlandInputDevice::TabletTool final : public InputDeviceTabletTool
 {
 public:
@@ -37,27 +34,15 @@ public:
         }
     }
 
-    quint64 serialId() const override
-    {
-        return m_serialId;
-    }
-    quint64 uniqueId() const override
-    {
-        return m_uniqueId;
-    }
-    Type type() const override
-    {
-        return m_type;
-    }
-    QList<Capability> capabilities() const override
-    {
-        return m_capabilities;
-    }
+    quint64 serialId() const override { return m_serialId; }
+    quint64 uniqueId() const override { return m_uniqueId; }
+    Type type() const override { return m_type; }
+    QList<Capability> capabilities() const override { return m_capabilities; }
     bool matches(const anland_tablet_sample &sample) const
     {
-        return m_serialId == sample.tool_id && m_uniqueId == sample.device_id
-            && m_protocolCapabilities == sample.capabilities
-            && m_type == (sample.tool_type == TABLET_TOOL_ERASER ? Eraser : Pen);
+        return m_serialId == sample.tool_id && m_uniqueId == sample.device_id &&
+            m_protocolCapabilities == sample.capabilities &&
+            m_type == (sample.tool_type == TABLET_TOOL_ERASER ? Eraser : Pen);
     }
 
 private:
@@ -154,10 +139,10 @@ void AnlandInputDevice::pointerMotionAbsolute(const QPointF &position)
     Q_EMIT InputDevice::pointerFrame(this);
 }
 
-void AnlandInputDevice::pointerMotion(const QPointF &pos, const QPointF &delta, const QPointF &deltaUnaccel)
+void AnlandInputDevice::pointerMotion(const QPointF &position, const QPointF &delta, const QPointF &deltaNonAccelerated)
 {
-    Q_EMIT InputDevice::pointerMotionAbsolute(pos, now(), this);
-    Q_EMIT InputDevice::pointerMotion(delta, deltaUnaccel, now(), this);
+    Q_EMIT InputDevice::pointerMotionAbsolute(position, now(), this);
+    Q_EMIT InputDevice::pointerMotion(delta, deltaNonAccelerated, now(), this);
     Q_EMIT InputDevice::pointerFrame(this);
 }
 
@@ -166,9 +151,9 @@ void AnlandInputDevice::pointerMotion(const QPointF &pos, const QPointF &delta, 
  * 只发相对位移，不发绝对定位 —— 由客户端自己维护光标位置。
  * 用于已捕获指针的场景（外接鼠标、触控板、游戏锁指针）。
  */
-void AnlandInputDevice::pointerMotionRelative(const QPointF &delta, const QPointF &deltaUnaccel)
+void AnlandInputDevice::pointerMotionRelative(const QPointF &delta, const QPointF &deltaNonAccelerated)
 {
-    Q_EMIT InputDevice::pointerMotion(delta, deltaUnaccel, now(), this);
+    Q_EMIT InputDevice::pointerMotion(delta, deltaNonAccelerated, now(), this);
     Q_EMIT InputDevice::pointerFrame(this);
 }
 
@@ -186,7 +171,11 @@ void AnlandInputDevice::pointerAxis(PointerAxis axis, qreal delta, qint32 deltaV
         deltaV120 != 0 ? PointerAxisSource::Wheel : PointerAxisSource::Continuous;
     // 6.x pointerAxisChanged carries an explicit "inverted" (natural scroll) flag;
     // the daemon already delivers deltas in KWin's direction, so it is never set.
+#ifdef ANLAND_KWIN_68
+    Q_EMIT pointerAxisChanged(axis, delta, deltaV120, source, false, false, now(), this);
+#else
     Q_EMIT pointerAxisChanged(axis, delta, deltaV120, source, false, now(), this);
+#endif
     Q_EMIT InputDevice::pointerFrame(this);
 }
 
@@ -227,8 +216,8 @@ AnlandInputDevice::TabletTool *AnlandInputDevice::tabletTool(const anland_tablet
     TabletTool *tool = m_tabletTools.value(sample.tool_id, nullptr);
     if (tool && !tool->matches(sample)) {
         // KWin's tablet seat keys tools by object identity and keeps a Wayland
-        // tool alive after proximity-out, so a recycled wire id must not steal
-        // the previous object's identity. Keep the old one alive.
+        // tool around after proximity-out. Keep the old object alive and give a
+        // recycled wire id a fresh identity.
         tool = nullptr;
     }
     if (!tool) {
@@ -239,8 +228,8 @@ AnlandInputDevice::TabletTool *AnlandInputDevice::tabletTool(const anland_tablet
 }
 
 void AnlandInputDevice::tabletFrame(const anland_tablet_sample &previous,
-                                    const anland_tablet_sample &sample,
-                                    const QPointF &position)
+                                   const anland_tablet_sample &sample,
+                                   const QPointF &position)
 {
     TabletTool *tool = tabletTool(sample);
     const bool wasNear = previous.flags & TABLET_FLAG_PROXIMITY;
@@ -251,37 +240,100 @@ void AnlandInputDevice::tabletFrame(const anland_tablet_sample &previous,
     const quint32 newButtons = isNear ? sample.buttons : 0;
     const auto timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::milliseconds(sample.time_msec));
+    const auto emitAxes = [&]() {
+#if defined(ANLAND_KWIN_64)
+        Q_EMIT tabletToolAxisEvent(position,
+                                   sample.pressure,
+                                   sample.tilt_x,
+                                   sample.tilt_y,
+                                   0,
+                                   sample.distance,
+                                   isDown,
+                                   0,
+                                   tool,
+                                   timestamp,
+                                   this);
+#else
+        Q_EMIT tabletToolAxisEvent(position,
+                                   sample.pressure,
+                                   sample.tilt_x,
+                                   sample.tilt_y,
+                                   0,
+                                   sample.distance,
+                                   isDown,
+                                   isNear,
+                                   tool,
+                                   timestamp,
+                                   this);
+#endif
+    };
+    const auto emitButton = [&](quint32 code, bool pressed) {
+        Q_EMIT tabletToolButtonEvent(code, pressed, tool, timestamp, this);
+    };
 
     if (!wasNear && isNear) {
-        Q_EMIT tabletToolProximityEvent(position, sample.pressure, sample.tilt_x, sample.tilt_y,
-                                        0, sample.distance, isDown, true, tool, timestamp, this);
+#if defined(ANLAND_KWIN_64)
+        // KWin 6.4 added the slider position to proximity events; Anland tools
+        // do not advertise a slider axis, so keep it at zero.
+        Q_EMIT tabletToolProximityEvent(position, sample.tilt_x, sample.tilt_y,
+                                        0, sample.distance, true, 0, tool,
+                                        timestamp, this);
+#else
+        // KWin 6.3 carries pressure and tipDown in proximity events. KWin 6.4
+        // removes both and adds sliderPosition instead.
+        Q_EMIT tabletToolProximityEvent(position, sample.pressure,
+                                        sample.tilt_x, sample.tilt_y,
+                                        0, sample.distance, isDown, true, tool,
+                                        timestamp, this);
+#endif
     }
 
     // Match libinput ordering: a tip-down carries its axes first; a tip-up
-    // releases before the post-release axis sample arrives.
+    // releases before the post-release axis sample.
     if (wasDown && !isDown) {
-        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x, sample.tilt_y,
-                                  0, sample.distance, false, isNear, tool, timestamp, this);
+#if defined(ANLAND_KWIN_64)
+        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x,
+                                  sample.tilt_y, 0, sample.distance, false,
+                                  0, tool, timestamp, this);
+#else
+        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x,
+                                  sample.tilt_y, 0, sample.distance, false,
+                                  isNear, tool, timestamp, this);
+#endif
     }
     if (isNear) {
-        Q_EMIT tabletToolAxisEvent(position, sample.pressure, sample.tilt_x, sample.tilt_y,
-                                   0, sample.distance, isDown, isNear, tool, timestamp, this);
+        emitAxes();
     }
     if (!wasDown && isDown) {
-        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x, sample.tilt_y,
-                                  0, sample.distance, true, isNear, tool, timestamp, this);
+#if defined(ANLAND_KWIN_64)
+        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x,
+                                  sample.tilt_y, 0, sample.distance, true,
+                                  0, tool, timestamp, this);
+#else
+        Q_EMIT tabletToolTipEvent(position, sample.pressure, sample.tilt_x,
+                                  sample.tilt_y, 0, sample.distance, true,
+                                  isNear, tool, timestamp, this);
+#endif
     }
 
     if ((oldButtons & TABLET_BUTTON_PRIMARY) != (newButtons & TABLET_BUTTON_PRIMARY)) {
-        Q_EMIT tabletToolButtonEvent(BTN_STYLUS, newButtons & TABLET_BUTTON_PRIMARY, tool, timestamp, this);
+        emitButton(BTN_STYLUS, newButtons & TABLET_BUTTON_PRIMARY);
     }
     if ((oldButtons & TABLET_BUTTON_SECONDARY) != (newButtons & TABLET_BUTTON_SECONDARY)) {
-        Q_EMIT tabletToolButtonEvent(BTN_STYLUS2, newButtons & TABLET_BUTTON_SECONDARY, tool, timestamp, this);
+        emitButton(BTN_STYLUS2, newButtons & TABLET_BUTTON_SECONDARY);
     }
 
     if (wasNear && !isNear) {
-        Q_EMIT tabletToolProximityEvent(position, previous.pressure, previous.tilt_x, previous.tilt_y,
-                                        0, previous.distance, false, false, tool, timestamp, this);
+#if defined(ANLAND_KWIN_64)
+        Q_EMIT tabletToolProximityEvent(position, previous.tilt_x, previous.tilt_y,
+                                        0, previous.distance, false, 0, tool,
+                                        timestamp, this);
+#else
+        Q_EMIT tabletToolProximityEvent(position, previous.pressure,
+                                        previous.tilt_x, previous.tilt_y,
+                                        0, previous.distance, false, false, tool,
+                                        timestamp, this);
+#endif
     }
 }
 

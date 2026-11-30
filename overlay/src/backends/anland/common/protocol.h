@@ -2,6 +2,7 @@
 #define DISPLAY_PROTOCOL_H
 
 #include <stdint.h>
+#include <sys/types.h>
 
 #define CTRL_MSG_CONSUMER_HELLO  1
 #define CTRL_MSG_PRODUCER_HELLO  2
@@ -66,14 +67,11 @@ struct buf_info {
  * The InputEvent carries { service type, fdnum }; the fdnum fds follow as a
  * separate DATA_MSG_INPUT_EXTEND_FDS message (SCM_RIGHTS). */
 #define INPUT_TYPE_RESOURCE       11
+#define INPUT_TYPE_RESOURCE_INVALID 12
 
-/* Service identifiers used by OUTPUT_TYPE_RESOURCES_REQUEST / INPUT_TYPE_RESOURCE. */
-#define SERVICE_TYPE_CAMERA 1
-
-/* Native stylus (tablet tool) frames, mirrored from SuperTurtleDev/anland
- * legacy 5.23 protocol. A frame is a TOOL descriptor (once per session), then
- * POSITION and TILT, terminated by FRAME; the producer assembles them and
- * publishes nothing before FRAME. InputEvent stays 20 bytes. */
+/* Native tablet input. Each record retains the 20-byte InputEvent ABI. TOOL
+ * describes a stable tool; POSITION/TILT stage axes and FRAME commits one
+ * hardware sample. No trailing payload, new fd, or daemon handshake is needed. */
 #define INPUT_TYPE_TABLET_TOOL     13
 #define INPUT_TYPE_TABLET_POSITION 14
 #define INPUT_TYPE_TABLET_TILT     15
@@ -89,6 +87,9 @@ struct buf_info {
 #define TABLET_FLAG_CANCELED  4u
 #define TABLET_BUTTON_PRIMARY   1u /* Linux BTN_STYLUS */
 #define TABLET_BUTTON_SECONDARY 2u /* Linux BTN_STYLUS2 */
+
+/* Service identifiers used by OUTPUT_TYPE_RESOURCES_REQUEST / INPUT_TYPE_RESOURCE. */
+#define SERVICE_TYPE_CAMERA 1
 
 #define INPUT_ACTION_DOWN    0
 #define INPUT_ACTION_UP      1
@@ -126,10 +127,10 @@ struct InputEvent {
             uint32_t refresh_mhz; // current display refresh rate, milli-Hz
         } display;
         struct {
-            uint32_t size; //这个packet只是通知包 作为header真正数据会集中发送,这里通知随后数据的大小
+            uint32_t size; // notification header; raw clipboard bytes follow
         } clipboard;
         struct {
-            uint32_t size; //这个packet只是通知包 作为header真正数据会集中发送,这里通知随后数据的大小
+            uint32_t size; // notification header; raw UTF-8 text bytes follow
         } text_input;
         struct {
             uint32_t action;
@@ -137,32 +138,21 @@ struct InputEvent {
         } input_action;
         struct {
             uint32_t type;
-            uint32_t fdnum;//fdnum是fd的数量,后续会有fdnum个fd跟随在这个结构体后面
+            uint32_t fdnum; // number of fds following in DATA_MSG_INPUT_EXTEND_FDS
         } resource;
-        /* Tablet (stylus) records — see INPUT_TYPE_TABLET_* above. */
         struct {
-            uint32_t tool_id;
-            uint32_t tool_type;
-            uint32_t capabilities;
-            uint32_t device_id;
+            uint32_t tool_id, tool_type, capabilities, device_id;
         } tablet_tool;
         struct {
             uint32_t tool_id;
-            float    x;
-            float    y;
-            float    pressure;
+            float x, y, pressure; /* buffer pixels; pressure normalized [0,1] */
         } tablet_position;
         struct {
             uint32_t tool_id;
-            float    tilt_x;
-            float    tilt_y;
-            float    distance;
+            float tilt_x, tilt_y, distance; /* degrees; distance normalized [0,1] */
         } tablet_tilt;
         struct {
-            uint32_t tool_id;
-            uint32_t flags;
-            uint32_t buttons;
-            uint32_t time_msec;
+            uint32_t tool_id, flags, buttons, time_msec;
         } tablet_frame;
         struct {
             uint32_t padding[4];
@@ -174,12 +164,20 @@ struct OutputEvent{
     uint32_t type;
     union {
         struct {
-            uint32_t size; //这个packet只是通知包 作为header真正数据会集中发送,这里通知随后数据的大小
+            uint32_t size; // notification header; raw clipboard bytes follow
         } clipboard;
         struct {
             uint32_t type;
             uint32_t args[3]; //support 3 args
         } resources_request;
+        struct {
+            uint32_t var;   //CONSUMER_VAR_* identifier
+            uint32_t value; //new UINT32 value (0 = default / release)
+        } set_consumer_var;
+        struct {
+            pid_t pid;      // PID as seen in the producer's PID namespace
+            uint8_t flags;  // SCHEDULING_FLAG_*
+        } scheduling;
         struct
         {
             uint32_t padding[4];
@@ -190,6 +188,30 @@ struct OutputEvent{
 
 #define OUTPUT_TYPE_CLIPBOARD 1
 #define OUTPUT_TYPE_RESOURCES_REQUEST 2
+/* Producer -> consumer: set a transient Android-side runtime parameter (UINT32).
+ * Fixed-size OutputEvent { var, value }, no trailing payload. A non-zero value
+ * requests the Android app enable the corresponding behaviour while asserted; 0
+ * withdraws the request. The consumer regresses every var to 0 on its own
+ * fallback, so the producer MUST resend the current value on each reconnect. */
+#define OUTPUT_TYPE_SET_CONSUMER_VAR 3
+/* Producer -> consumer: foreground-scheduling switch. The producer reports
+ * the currently focused subtree after every reconnect and on each activation
+ * change: {previous pid, off} before {new pid, on}, so each event is
+ * self-contained. The compositor itself is the default focus -- with no
+ * active client it reports its own pid like any other app. pid is as seen in
+ * the producer's PID namespace. The consumer forwards it to the root helper,
+ * which setns()es into that namespace and writes pid into the top-app (on)
+ * or root (off) cgroup files -- an O(1) operation. */
+#define OUTPUT_TYPE_SCHEDULING 4
+
+/* scheduling.flags */
+#define SCHEDULING_FLAG_SETTREE 0x01 /* operate on pid's whole process subtree */
+#define SCHEDULING_FLAG_ON      0x02 /* 1 = move into top-app, 0 = restore */
+
+/* Var identifiers addressable via OUTPUT_TYPE_SET_CONSUMER_VAR. */
+/* 1 = force-enable Android pointer capture (Wayland zwp_locked_pointer_v1 active,
+ *   a game grabbed the mouse for relative motion); 0 = release. */
+#define CONSUMER_VAR_CAPTURE_MOUSE 1
 
 /*
  * Audio runs on its own dedicated bidirectional socketpair (hello fd slot 4),
@@ -212,8 +234,8 @@ struct OutputEvent{
  */
 #define AUDIO_MSG_FORMAT 1
 #define AUDIO_MSG_PCM    2
-#define AUDIO_MSG_SHM 3 //请求使用共享内存环形缓冲区传输音频数据,而不是使用socket传输,这样可以减少数据拷贝和延迟
-#define AUDIO_MSG_SHM_FD 4 //producer -> consumer: 共享内存fd, consumer mmap后可以直接读取音频数据
+#define AUDIO_MSG_SHM 3 // request shared-memory ring-buffer audio transport instead of socket sends (fewer copies, lower latency)
+#define AUDIO_MSG_SHM_FD 4 // producer -> consumer: shared-memory fd, consumer mmaps it and reads audio data directly
 
 /* PCM sample format codes for struct audio_format.format. */
 #define AUDIO_FORMAT_S16LE 0

@@ -41,26 +41,24 @@ fi
 KSRC=$(echo "$SRCROOT"/kwin-* | awk '{print $1}')
 echo "kwin source: $KSRC"
 
-echo "== [2/6] 应用 lfdevs anland 补丁 =="
+echo "== [2/6] 应用 lfdevs 5.23 kwin.patch =="
 cd "$KSRC"
-# series.ci = 只在 Debian 13 trixie 的 kwin 6.3.6 源码上验证过能干净应用的子集（10 个）；
-# 完整 series 里含 Ubuntu 专用与 upstream backport，会与本源码冲突。
-SERIES="$WORK/patches/lfdevs/series.ci"
-if [ -f "$SERIES" ]; then echo "  使用验证过的子集: series.ci"; else SERIES="$WORK/patches/lfdevs/series"; echo "  series.ci 不存在，回退完整 series"; fi
-while read -r p; do
-  [ -z "$p" ] && continue
-  case "$p" in \#*) continue;; esac
-  f="$WORK/patches/lfdevs/$p"
-  [ -f "$f" ] || { echo "missing patch: $p"; exit 3; }
-  if patch -p1 --forward --silent < "$f"; then
-    echo "  applied: $p"
-  elif patch -p1 -R --dry-run --silent < "$f" >/dev/null 2>&1; then
-    echo "  already applied (skip): $p"
-    find . -name '*.rej' -delete 2>/dev/null || true
-  else
-    echo "  FAILED: $p"; exit 4
-  fi
-done < "$SERIES"
+# 5.23 基线（2026-11-30 升级）：
+#   lfdevs 的 Debian13_v5 方案不再使用 series.ci 那套 10 个补丁，
+#   而是「apt-get source kwin 拿官方树 → overlay 整个 anland 后端目录 →
+#   再打一个 kwin.patch 小补丁（inputmethod commitText + CMakeLists +
+#   main_wayland + wayland/transaction + scene/surfaceitem）」。
+#   overlay 在下一步 [3/6] 覆盖，这里只打 kwin.patch。
+KP="$WORK/patches/lfdevs/kwin.patch"
+[ -f "$KP" ] || { echo "missing patch: $KP"; exit 3; }
+if patch -p1 --batch --forward --reject-file=- < "$KP"; then
+  echo "  applied: kwin.patch"
+elif patch -p1 -R --dry-run --silent < "$KP" >/dev/null 2>&1; then
+  echo "  already applied (skip): kwin.patch"
+  find . -name '*.rej' -delete 2>/dev/null || true
+else
+  echo "  FAILED: kwin.patch"; exit 4
+fi
 
 echo "== [3/6] 覆盖我方改动（平板笔 + damage 门控 + TabletMode 运行时切换）=="
 if [ -d "$WORK/overlay" ]; then

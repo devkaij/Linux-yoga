@@ -12,8 +12,8 @@
 
 #include "core/inputbackend.h"
 #include "core/inputdevice.h"
-#include "anland_tablet.h"
-#include "protocol.h"
+
+#include "libdisplay_producer/anland_tablet.h"
 
 #include <QHash>
 
@@ -46,7 +46,7 @@ public:
 
     // Event injection helpers (called by AnlandBackend from the data-fd reader).
     void pointerMotionAbsolute(const QPointF &position);
-    void pointerMotion(const QPointF &pos, const QPointF &delta, const QPointF &deltaUnaccel);
+    void pointerMotion(const QPointF &position, const QPointF &delta, const QPointF &deltaNonAccelerated);
 
     /**
      * 2026-11-30 [纯相对指针通道] 只发相对位移，绝不发 pointerMotionAbsolute。
@@ -56,7 +56,7 @@ public:
      * 鼠标撞到屏幕边缘也会卡住。
      * 绝对通道 pointerMotion() 保留给手写笔 / 触屏 / 未捕获时的回退。
      */
-    void pointerMotionRelative(const QPointF &delta, const QPointF &deltaUnaccel);
+    void pointerMotionRelative(const QPointF &delta, const QPointF &deltaNonAccelerated);
     void pointerButton(quint32 button, bool pressed);
     void pointerAxis(PointerAxis axis, qreal delta, qint32 deltaV120);
     void keyboardKey(quint32 keycode, bool pressed);
@@ -65,10 +65,6 @@ public:
     void touchUp(qint32 id);
     void touchFrame();
     void touchCancel();
-
-    /* Native stylus: publishes one assembled tablet frame. The previous sample
-     * carries the flag state before this frame so tip/proximity edges can be
-     * derived exactly like libinput's tablet path. */
     void tabletFrame(const anland_tablet_sample &previous,
                      const anland_tablet_sample &sample,
                      const QPointF &position);
@@ -77,8 +73,8 @@ private:
     class TabletTool;
     TabletTool *tabletTool(const anland_tablet_sample &sample);
 
-    QHash<quint32, TabletTool *> m_tabletTools;
     bool m_enabled = true;
+    QHash<quint32, TabletTool *> m_tabletTools;
 };
 
 class AnlandInputBackend : public InputBackend
