@@ -305,9 +305,20 @@ void AnlandBackend::processInputEvent(const InputEvent &ev)
         // consumer. Use the same mapInputToLogical for both so that dx/dy delivered
         // via wl_pointer.relative_motion match the cursor's position space, giving
         // Wayland clients correct velocity for momentum/kinetic scrolling.
-        const QPointF pos = mapInputToLogical(QPointF(ev.pointer_motion.x, ev.pointer_motion.y));
+        //
+        // 2026-11-30 [纯相对指针通道] 负坐标是「纯相对」哨兵值：
+        //   consumer 发 x<0 或 y<0 时表示这一帧只有相对位移，客户端已捕获指针，
+        //   不能再用绝对坐标把它的光标位置钉住。合法绝对坐标恒 >= 0，
+        //   而 wl_pointer 坐标是 int32 有符号，所以用负值做哨兵是安全的。
+        //   APK 侧对应 moveCapturedPointerBy() 发 (-1f, -1f, dx, dy)。
+        const bool pureRelative = ev.pointer_motion.x < 0.0f || ev.pointer_motion.y < 0.0f;
         const QPointF delta = mapInputToLogical(QPointF(ev.pointer_motion.dx, ev.pointer_motion.dy));
-        m_inputDevice->pointerMotion(pos, delta, delta);
+        if (pureRelative) {
+            m_inputDevice->pointerMotionRelative(delta, delta);
+        } else {
+            const QPointF pos = mapInputToLogical(QPointF(ev.pointer_motion.x, ev.pointer_motion.y));
+            m_inputDevice->pointerMotion(pos, delta, delta);
+        }
         break;
     }
     case INPUT_TYPE_POINTER_BUTTON:

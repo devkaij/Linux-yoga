@@ -47,6 +47,16 @@ public:
     // Event injection helpers (called by AnlandBackend from the data-fd reader).
     void pointerMotionAbsolute(const QPointF &position);
     void pointerMotion(const QPointF &pos, const QPointF &delta, const QPointF &deltaUnaccel);
+
+    /**
+     * 2026-11-30 [纯相对指针通道] 只发相对位移，绝不发 pointerMotionAbsolute。
+     *
+     * 供「已捕获指针」的场景使用（外接鼠标/触控板、游戏锁指针）：客户端自己
+     * 维护光标位置，KWin 不能再用绝对坐标把它钉回去，否则游戏里瞄准会瞬移，
+     * 鼠标撞到屏幕边缘也会卡住。
+     * 绝对通道 pointerMotion() 保留给手写笔 / 触屏 / 未捕获时的回退。
+     */
+    void pointerMotionRelative(const QPointF &delta, const QPointF &deltaUnaccel);
     void pointerButton(quint32 button, bool pressed);
     void pointerAxis(PointerAxis axis, qreal delta, qint32 deltaV120);
     void keyboardKey(quint32 keycode, bool pressed);

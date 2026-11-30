@@ -161,6 +161,17 @@ void AnlandInputDevice::pointerMotion(const QPointF &pos, const QPointF &delta, 
     Q_EMIT InputDevice::pointerFrame(this);
 }
 
+/**
+ * 2026-11-30 [纯相对指针通道]
+ * 只发相对位移，不发绝对定位 —— 由客户端自己维护光标位置。
+ * 用于已捕获指针的场景（外接鼠标、触控板、游戏锁指针）。
+ */
+void AnlandInputDevice::pointerMotionRelative(const QPointF &delta, const QPointF &deltaUnaccel)
+{
+    Q_EMIT InputDevice::pointerMotion(delta, deltaUnaccel, now(), this);
+    Q_EMIT InputDevice::pointerFrame(this);
+}
+
 void AnlandInputDevice::pointerButton(quint32 button, bool pressed)
 {
     Q_EMIT pointerButtonChanged(button,
